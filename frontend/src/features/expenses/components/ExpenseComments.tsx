@@ -57,7 +57,7 @@ export function ExpenseComments({ expenseId }: { expenseId: string }) {
             <button
               type="button"
               onClick={() => remove.mutate({ path: { commentId: c.id } })}
-              className="p-1 text-text-muted hover:text-red-500 opacity-0 group-hover:opacity-100 transition-opacity"
+              className="p-1 text-text-muted hover:text-red-500 sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100 transition-opacity"
               aria-label="Delete comment"
             >
               <Trash2 className="w-4 h-4" />

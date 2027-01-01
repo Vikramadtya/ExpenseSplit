@@ -27,6 +27,33 @@
   --glass-border: rgba(39, 39, 42, 0.8);
 }
 
+/* The crust-and-cheese palette. The header always uses --slice-*; pages that opt in with
+   `useSliceTheme` also recolour the shared buttons, fields and sheets. */
+:root {
+  --slice-ink: #2b1710;
+  --slice-cheese: #ffd25a;
+  --hero-bg: #ffd25a;
+  --hero-text: #2b1710;
+  --on-slice: #ffffff;
+  --owed: #17704a;
+  --owe: #a84600;
+}
+.dark {
+  --slice-ink: #ffd25a;
+  --hero-bg: #3a2a14;
+  --hero-text: #ffe7a6;
+  --on-slice: #2b1710;
+  --owed: #5fd39a;
+  --owe: #ffa559;
+}
+:root.slice-theme {
+  --primary: var(--slice-ink);
+  --primary-hover: color-mix(in srgb, var(--slice-ink) 85%, #a84600);
+}
+:root.slice-theme .btn-primary {
+  color: var(--on-slice);
+}
+
 @layer base {
   body {
     @apply bg-background text-text-main font-sans antialiased transition-colors duration-300;

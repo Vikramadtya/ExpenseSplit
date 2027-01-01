@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Calendar, Check, Loader2, Repeat, Users } from 'lucide-react';
+import { Calendar, Check, Loader2, Receipt, Repeat, Users } from 'lucide-react';
 import toast from 'react-hot-toast';
 import {
   createExpenseMutation,
@@ -146,8 +146,15 @@ const Section = ({
   </section>
 );
 
-export const AddExpenseModal: React.FC<Props> = ({ isOpen, onClose, workspaceId }) =>
-  isOpen ? <ExpenseSheet onClose={onClose} workspaceId={workspaceId} /> : null;
+export const AddExpenseModal: React.FC<Props & { onScanReceipt?: () => void }> = ({
+  isOpen,
+  onClose,
+  workspaceId,
+  onScanReceipt,
+}) =>
+  isOpen ? (
+    <ExpenseSheet onClose={onClose} workspaceId={workspaceId} onScanReceipt={onScanReceipt} />
+  ) : null;
 
 const ALL_AMOUNT_TYPES: SplitType[] = ['EQUAL', 'EXACT', 'PERCENTAGE'];
 
@@ -156,7 +163,8 @@ export function ExpenseSheet({
   onClose,
   workspaceId,
   expense,
-}: Omit<Props, 'isOpen'> & { expense?: Expense }) {
+  onScanReceipt,
+}: Omit<Props, 'isOpen'> & { expense?: Expense; onScanReceipt?: () => void }) {
   const editing = !!expense;
   const queryClient = useQueryClient();
   const { data: members = [] } = useQuery(getWorkspaceMembersOptions({ path: { workspaceId } }));
@@ -515,6 +523,12 @@ export function ExpenseSheet({
                   options={Object.entries(REPEAT_LABELS)}
                   ariaLabel="Repeats"
                 />
+              )}
+              {onScanReceipt && (
+                <button type="button" onClick={onScanReceipt} className="pill">
+                  <Receipt className="h-4 w-4 text-text-muted" />
+                  Scan receipt
+                </button>
               )}
             </div>
 

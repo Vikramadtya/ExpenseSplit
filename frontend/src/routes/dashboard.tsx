@@ -1,58 +1,54 @@
-import { useState, useEffect } from 'react';
-import { useQuery } from '@tanstack/react-query';
-import { formatCurrency } from '../utils/currency';
-import { getWorkspaceOptions, getBalancesOptions } from '../api/@tanstack/react-query.gen';
+import { useState } from 'react';
+import { Link } from '@tanstack/react-router';
+import { useMutation, useQuery } from '@tanstack/react-query';
+import toast from 'react-hot-toast';
+import {
+  getActivityOptions,
+  getBalancesOptions,
+  getCurrentUserOptions,
+  getDebtsOptions,
+  getWorkspaceMembersOptions,
+  listWorkspaceExpensesOptions,
+  nudgeMemberMutation,
+} from '../api/@tanstack/react-query.gen';
 import { PizzaLoader } from '../components/ui/PizzaLoader';
+import {
+  DebtSimplificationPanel,
+  type Debt,
+} from '../features/balances/components/DebtSimplificationPanel';
+import { PizzaShares } from '../features/balances/components/PizzaShares';
+import { ShareAmount } from '../features/expenses/components/ShareAmount';
+import { myShare, paidByLabel } from '../features/expenses/share';
+import { useSliceTheme } from '../hooks/useSliceTheme';
 import DashboardLayout from '../layouts/DashboardLayout';
-import { ReceiptSplitModal } from '../features/expenses/components/ReceiptSplitModal';
-import { AddExpenseModal } from '../features/expenses/components/AddExpenseModal';
-import { EditExpenseModal } from '../features/expenses/components/EditExpenseModal';
-import { InviteMemberModal } from '../features/workspaces/components/InviteMemberModal';
-import { WorkspaceSettingsModal } from '../features/workspaces/components/WorkspaceSettingsModal';
-import { Settings } from 'lucide-react';
-import { DebtSimplificationPanel } from '../features/balances/components/DebtSimplificationPanel';
-import { Receipt, Plus, UserPlus, Activity } from 'lucide-react';
-import { RecentActivity } from '../features/workspaces/components/RecentActivity';
+import { useUiStore } from '../store/ui.store';
+import { formatCurrency } from '../utils/currency';
+
+const shortDate = (iso: string) =>
+  new Date(`${iso.slice(0, 10)}T12:00:00`).toLocaleDateString(undefined, {
+    month: 'short',
+    day: 'numeric',
+  });
+
+const heroButton = 'btn border border-current';
 
 export default function DashboardRoute({ workspaceId }: { workspaceId: string }) {
-  const { data: workspace, isLoading: isWorkspaceLoading } = useQuery(
-    getWorkspaceOptions({ path: { workspaceId } }),
+  useSliceTheme();
+  const path = { workspaceId };
+  const { data: balances, isLoading } = useQuery(getBalancesOptions({ path }));
+  const { data: debts = [] } = useQuery(getDebtsOptions({ path, query: { simplified: true } }));
+  const { data: members = [] } = useQuery(getWorkspaceMembersOptions({ path }));
+  const { data: me } = useQuery(getCurrentUserOptions());
+  const { data: expenses = [] } = useQuery(
+    listWorkspaceExpensesOptions({ path, query: { sortBy: 'date-desc' } }),
   );
-  const { data: balancesData, isLoading: isBalancesLoading } = useQuery(
-    getBalancesOptions({ path: { workspaceId } }),
-  );
+  const { data: activity = [] } = useQuery(getActivityOptions({ path }));
+  const setAdding = useUiStore((s) => s.setAddExpenseOpen);
+  const [currency, setCurrency] = useState('');
+  const [settling, setSettling] = useState<Debt | null>(null);
+  const nudge = useMutation(nudgeMemberMutation());
 
-  const balances = balancesData ?? { byCurrency: [] };
-
-  const [isAddExpenseOpen, setIsAddExpenseOpen] = useState(false);
-  const [isReceiptOpen, setIsReceiptOpen] = useState(false);
-
-  // Quick add: press "n" anywhere that isn't a text field.
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      const el = e.target as HTMLElement;
-      const typing = el.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName);
-      if (e.key.toLowerCase() === 'n' && !typing && !e.metaKey && !e.ctrlKey && !e.altKey) {
-        e.preventDefault();
-        setIsAddExpenseOpen(true);
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, []);
-  const [isInviteOpen, setIsInviteOpen] = useState(false);
-  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
-  const [editingExpense, setEditingExpense] = useState<any | null>(null);
-
-  const [selectedCurrency, setSelectedCurrency] = useState<string>('');
-
-  useEffect(() => {
-    if (!selectedCurrency && balances.byCurrency.length > 0) {
-      setSelectedCurrency(balances.byCurrency[0].currency);
-    }
-  }, [balances.byCurrency, selectedCurrency]);
-
-  if (isWorkspaceLoading || isBalancesLoading) {
+  if (isLoading) {
     return (
       <DashboardLayout>
         <PizzaLoader />
@@ -60,152 +56,176 @@ export default function DashboardRoute({ workspaceId }: { workspaceId: string })
     );
   }
 
-  const activeBalance =
-    balances.byCurrency.find((b: any) => b.currency === selectedCurrency) || balances.byCurrency[0];
+  const nameOf = (id: string) =>
+    id === me?.id ? 'You' : (members.find((m) => m.id === id)?.name ?? 'Someone');
+
+  const rows = balances?.byCurrency ?? [];
+  const active = rows.find((b) => b.currency === currency) ?? rows[0];
+  const code = active?.currency ?? 'USD';
+  const owed = active?.owedToYou ?? 0;
+  const owe = active?.youOwe ?? 0;
+
+  const mine = debts
+    .filter((d) => d.currency === code && (owed > 0 ? d.creditor : d.debtor) === me?.id)
+    .sort((a, b) => b.amount - a.amount);
+  const shares = mine.map((d) => {
+    const other = owed > 0 ? d.debtor : d.creditor;
+    return { id: other, name: nameOf(other), amount: d.amount };
+  });
+
+  const headline =
+    owed > 0
+      ? `You’re owed ${formatCurrency(owed, code)}`
+      : owe > 0
+        ? `You owe ${formatCurrency(owe, code)}`
+        : 'You’re all settled up';
+  const detail =
+    shares.length === 0
+      ? 'Nothing to pay and nothing to collect.'
+      : shares.length === 1
+        ? owed > 0
+          ? `${shares[0].name} owes you.`
+          : `All of it goes to ${shares[0].name}.`
+        : owed > 0
+          ? `${shares.length} people owe you. ${shares[0].name} has the biggest slice.`
+          : `You owe ${shares.length} people.`;
+
+  const remindAll = async () => {
+    const results = await Promise.allSettled(
+      mine.map((d) => nudge.mutateAsync({ path, body: { userId: d.debtor } })),
+    );
+    const sent = results.filter((r) => r.status === 'fulfilled').length;
+    if (sent) toast.success(sent === 1 ? 'Reminder sent' : `${sent} reminders sent`);
+    else toast.error('No reminders sent. You may have already reminded them today.');
+  };
+
+  const latest = [
+    ...expenses.slice(0, 5).map((e) => ({
+      id: e.id,
+      date: e.date,
+      title: e.description,
+      detail: `${shortDate(e.date)}, ${paidByLabel(e, nameOf).replace(/^You$/, 'you')} paid ${formatCurrency(e.amount, e.currency)}`,
+      share: <ShareAmount share={myShare(e, me?.id)} currency={e.currency} />,
+    })),
+    ...activity
+      .filter((a) => a.type === 'SETTLEMENT')
+      .map((a) => ({
+        id: a.id ?? '',
+        date: a.date ?? '',
+        title: `${a.actionBy} ${(a.description ?? '').replace(/^Paid/, 'paid')}`,
+        detail: `${shortDate(a.date ?? '')}, payment`,
+        share: (
+          <span className="shrink-0 text-sm font-semibold tabular-nums text-text-main">
+            {formatCurrency(a.amount ?? 0, a.currency || 'USD')}
+          </span>
+        ),
+      })),
+  ]
+    .sort((a, b) => b.date.localeCompare(a.date))
+    .slice(0, 5);
 
   return (
     <DashboardLayout>
-      <header className="flex flex-col sm:flex-row sm:items-center justify-between mb-8 gap-4">
-        <div>
-          <h1 className="text-2xl font-bold font-display text-text-main">
-            {workspace?.name || 'Workspace'}
-          </h1>
-          <p className="text-text-muted text-sm mt-1">Manage balances & recent activity</p>
+      <section
+        className="-mx-4 -mt-4 mb-8 px-4 py-8 md:-mx-8 md:-mt-8 md:px-8"
+        style={{ background: 'var(--hero-bg)', color: 'var(--hero-text)' }}
+      >
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-6">
+          <div className="min-w-0 flex-1 basis-72">
+            <h1 className="font-display text-4xl font-bold leading-tight sm:text-6xl">
+              {headline}
+            </h1>
+            <p className="mt-3 text-lg">{detail}</p>
+            {rows.length > 1 && (
+              <div className="mt-4 flex flex-wrap gap-2" role="group" aria-label="Currency">
+                {rows.map((b) => (
+                  <button
+                    key={b.currency}
+                    type="button"
+                    aria-pressed={b.currency === code}
+                    onClick={() => setCurrency(b.currency)}
+                    className={`min-h-11 rounded-full border border-current px-4 text-sm font-semibold ${b.currency === code ? 'underline underline-offset-4' : 'opacity-70'}`}
+                  >
+                    {b.currency}
+                  </button>
+                ))}
+              </div>
+            )}
+            <div className="mt-6 flex flex-wrap gap-3">
+              {mine.length > 0 ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setSettling({ ...mine[0] })}
+                    className="btn-primary"
+                  >
+                    Settle up
+                  </button>
+                  {owed > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => void remindAll()}
+                      disabled={nudge.isPending}
+                      className={heroButton}
+                    >
+                      {mine.length === 1 ? 'Send reminder' : 'Remind everyone'}
+                    </button>
+                  )}
+                </>
+              ) : (
+                <button type="button" onClick={() => setAdding(true)} className="btn-primary">
+                  Add expense
+                </button>
+              )}
+            </div>
+          </div>
+          <PizzaShares
+            shares={shares}
+            currency={code}
+            label={`${headline}. ${shares.map((s) => `${s.name} ${formatCurrency(s.amount, code)}`).join(', ')}`}
+          />
         </div>
+      </section>
 
-        <div className="flex flex-wrap items-center gap-3">
-          <button onClick={() => setIsSettingsOpen(true)} className="btn-secondary">
-            <Settings className="w-4 h-4" />
-            <span className="hidden sm:inline">Settings</span>
-          </button>
-          <button onClick={() => setIsInviteOpen(true)} className="btn-secondary">
-            <UserPlus className="w-4 h-4" />
-            <span className="hidden sm:inline">Invite</span>
-          </button>
-          <button onClick={() => setIsReceiptOpen(true)} className="btn-secondary">
-            <Receipt className="w-4 h-4" />
-            <span className="hidden sm:inline">Scan receipt</span>
-          </button>
-          <button onClick={() => setIsAddExpenseOpen(true)} className="btn-primary">
-            <Plus className="w-4 h-4" />
-            Add Expense
-          </button>
-        </div>
-      </header>
-
-      {/* Balance Cards */}
-      <div className="mb-8">
-        <div className="flex items-center justify-between mb-4">
-          <h3 className="text-lg font-semibold text-text-main flex items-center gap-2">
-            Balances Overview
-          </h3>
-          {balances.byCurrency.length > 1 && (
-            <select
-              value={selectedCurrency || ''}
-              onChange={(e) => setSelectedCurrency(e.target.value)}
-              className="field max-w-[120px]"
+      <div className="mx-auto grid max-w-6xl gap-10 lg:grid-cols-[minmax(0,7fr)_minmax(0,5fr)]">
+        <section>
+          <DebtSimplificationPanel
+            workspaceId={workspaceId}
+            settleRequest={settling}
+            onSettleClose={() => setSettling(null)}
+          />
+        </section>
+        <section>
+          <div className="mb-2 flex min-h-11 items-center justify-between">
+            <h2 className="font-display text-xl font-semibold text-text-main">Latest</h2>
+            <Link
+              to="/expenses"
+              search={{ workspaceId }}
+              className="text-sm font-semibold text-text-main underline"
             >
-              {balances.byCurrency.map((b: any) => (
-                <option key={b.currency} value={b.currency}>
-                  {b.currency}
-                </option>
+              All expenses
+            </Link>
+          </div>
+          {latest.length === 0 ? (
+            <p className="border-t border-border py-6 text-sm text-text-muted">Nothing yet.</p>
+          ) : (
+            <ul>
+              {latest.map((item) => (
+                <li
+                  key={item.id}
+                  className="flex items-center justify-between gap-4 border-t border-border py-3.5"
+                >
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-semibold text-text-main">{item.title}</p>
+                    <p className="text-xs text-text-muted">{item.detail}</p>
+                  </div>
+                  {item.share}
+                </li>
               ))}
-            </select>
+            </ul>
           )}
-        </div>
-
-        {!activeBalance ? (
-          <div className="text-sm text-text-muted bg-surface p-6 rounded-xl border border-border">
-            No balances available.
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <div className="glass-panel p-5 border-l-4 border-l-primary hover:scale-[1.01] transition-transform">
-              <p className="text-text-muted text-xs font-semibold uppercase tracking-wider mb-2">
-                Net Balance
-              </p>
-              <p
-                className={`font-display text-2xl font-bold ${activeBalance.total >= 0 ? 'text-text-main' : 'text-red-500'}`}
-              >
-                {formatCurrency(activeBalance.total, activeBalance.currency)}
-              </p>
-            </div>
-            <div className="glass-panel p-5 border-l-4 border-l-green-500 hover:scale-[1.01] transition-transform">
-              <p className="text-text-muted text-xs font-semibold uppercase tracking-wider mb-2">
-                You Are Owed
-              </p>
-              <p className="font-display text-2xl font-bold text-green-500">
-                {formatCurrency(activeBalance.owedToYou, activeBalance.currency)}
-              </p>
-            </div>
-            <div className="glass-panel p-5 border-l-4 border-l-red-500 hover:scale-[1.01] transition-transform">
-              <p className="text-text-muted text-xs font-semibold uppercase tracking-wider mb-2">
-                You Owe
-              </p>
-              <p className="font-display text-2xl font-bold text-red-500">
-                {formatCurrency(activeBalance.youOwe, activeBalance.currency)}
-              </p>
-            </div>
-          </div>
-        )}
+        </section>
       </div>
-
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-8 mb-8">
-        {/* Main Section */}
-        <div className="lg:col-span-2 space-y-8">
-          {/* Settle Up */}
-          <div className="glass-panel border-border/50 overflow-hidden flex flex-col min-h-[300px]">
-            <div className="p-6 border-b border-border/50 bg-surface/30 flex-shrink-0">
-              <h3 className="text-xl font-display font-bold">Settle Up</h3>
-              <p className="text-sm text-text-muted mt-1">
-                Review outstanding balances and clear all debts
-              </p>
-            </div>
-            <div className="flex-1 p-6">
-              <DebtSimplificationPanel workspaceId={workspaceId} />
-            </div>
-          </div>
-        </div>
-
-        {/* Sidebar */}
-        <div className="lg:col-span-1">
-          <div className="flex items-center justify-between mb-6">
-            <h2 className="text-xl font-semibold text-text-main flex items-center gap-2">
-              <Activity className="w-5 h-5 text-primary" />
-              Recent Activity
-            </h2>
-          </div>
-          <RecentActivity workspaceId={workspaceId} />
-        </div>
-      </div>
-
-      {/* Modals */}
-      <ReceiptSplitModal
-        isOpen={isReceiptOpen}
-        onClose={() => setIsReceiptOpen(false)}
-        workspaceId={workspaceId}
-      />
-      <AddExpenseModal
-        isOpen={isAddExpenseOpen}
-        onClose={() => setIsAddExpenseOpen(false)}
-        workspaceId={workspaceId}
-      />
-      <EditExpenseModal
-        isOpen={editingExpense !== null}
-        onClose={() => setEditingExpense(null)}
-        expense={editingExpense}
-        workspaceId={workspaceId}
-      />
-      <InviteMemberModal
-        isOpen={isInviteOpen}
-        onClose={() => setIsInviteOpen(false)}
-        workspaceId={workspaceId}
-      />
-      <WorkspaceSettingsModal
-        isOpen={isSettingsOpen}
-        onClose={() => setIsSettingsOpen(false)}
-        workspace={workspace}
-      />
     </DashboardLayout>
   );
 }

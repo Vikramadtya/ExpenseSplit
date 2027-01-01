@@ -5,11 +5,12 @@ import DashboardLayout from '../layouts/DashboardLayout';
 import {
   listWorkspaceExpensesOptions,
   getWorkspaceMembersOptions,
+  getCurrentUserOptions,
   deleteExpenseMutation,
   restoreExpenseMutation,
 } from '../api/@tanstack/react-query.gen';
 import { formatCurrency } from '../utils/currency';
-import { Search, Pencil, Trash2, Hash } from 'lucide-react';
+import { Search, SlidersHorizontal, X, Hash, ChevronDown } from 'lucide-react';
 import { EditExpenseModal } from '../features/expenses/components/EditExpenseModal';
 import { CurrencySelect } from '../features/currency/CurrencySelect';
 import { DataTransferMenu } from '../features/data/DataTransferMenu';
@@ -18,10 +19,38 @@ import { CategoryManager } from '../features/categories/CategoryManager';
 import { CategoryPicker } from '../features/categories/CategoryPicker';
 import { useCategories } from '../features/categories/useCategories';
 import { TagInput } from '../features/tags/TagInput';
+import { ExpenseComments } from '../features/expenses/components/ExpenseComments';
+import { ShareAmount } from '../features/expenses/components/ShareAmount';
+import { myShare, paidByLabel } from '../features/expenses/share';
+import { useSliceTheme } from '../hooks/useSliceTheme';
 import { useUiStore } from '../store/ui.store';
 import toast from 'react-hot-toast';
 
+const SORTS = {
+  'date-desc': 'Newest first',
+  'date-asc': 'Oldest first',
+  'amount-desc': 'Highest amount',
+  'amount-asc': 'Lowest amount',
+} as const;
+
+const SPLIT_NAMES: Record<string, string> = {
+  EQUAL: 'equally',
+  EXACT: 'by exact amounts',
+  PERCENTAGE: 'by percentages',
+  SHARES: 'by shares',
+  ITEMIZED: 'by items',
+};
+
+const dayHeading = (iso: string) =>
+  new Date(`${iso.slice(0, 10)}T12:00:00`).toLocaleDateString(undefined, {
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+  });
+
 export default function ExpensesPage({ workspaceId }: { workspaceId: string }) {
+  useSliceTheme();
   const queryClient = useQueryClient();
   const [search, setSearch] = useState('');
   const debouncedSearch = useDebounced(search, 250);
@@ -30,6 +59,8 @@ export default function ExpensesPage({ workspaceId }: { workspaceId: string }) {
   const [filterTags, setFilterTags] = useState<string[]>([]);
   const [managingCategories, setManagingCategories] = useState(false);
   const { iconOf, styleOf, pathOf } = useCategories(workspaceId);
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [openId, setOpenId] = useState<string | null>(null);
   const [sortBy, setSortBy] = useState<'date-desc' | 'date-asc' | 'amount-desc' | 'amount-asc'>(
     'date-desc',
   );
@@ -54,12 +85,13 @@ export default function ExpensesPage({ workspaceId }: { workspaceId: string }) {
   const deleteMutation = useMutation(deleteExpenseMutation());
   const restoreMutation = useMutation(restoreExpenseMutation());
 
-  const getMemberName = (id: string) => members.find((m: any) => m.id === id)?.name || 'Unknown';
+  const { data: me } = useQuery(getCurrentUserOptions());
+  const nameOf = (id: string) =>
+    id === me?.id ? 'You' : (members.find((m) => m.id === id)?.name ?? 'Unknown');
+  const setAdding = useUiStore((state) => state.setAddExpenseOpen);
 
   const editingExpenseId = useUiStore((state) => state.editingExpenseId);
   const setEditingExpenseId = useUiStore((state) => state.setEditingExpenseId);
-
-  const filtered = expenses; // Backend handles filtering and sorting now
 
   // Deleting is instant and undoable: the row disappears at once, and the toast offers Undo.
   const handleDelete = async (id: string) => {
@@ -79,7 +111,7 @@ export default function ExpensesPage({ workspaceId }: { workspaceId: string }) {
         <span className="flex items-center gap-3">
           Expense deleted
           <button
-            className="font-semibold text-indigo-500 hover:underline"
+            className="font-semibold text-[#ffd25a] hover:underline"
             onClick={async () => {
               toast.dismiss(t.id);
               await restoreMutation.mutateAsync({ path: { expenseId: id } });
@@ -94,40 +126,81 @@ export default function ExpensesPage({ workspaceId }: { workspaceId: string }) {
     );
   };
 
-  const editingExpense = expenses.find((e: any) => e.id === editingExpenseId);
+  const editingExpense = expenses.find((e) => e.id === editingExpenseId);
+
+  const chips = [
+    ...(filterCurrency !== 'ALL'
+      ? [{ label: filterCurrency, clear: () => setFilterCurrency('ALL') }]
+      : []),
+    ...(filterCategory !== 'ALL'
+      ? [{ label: pathOf(filterCategory), clear: () => setFilterCategory('ALL') }]
+      : []),
+    ...filterTags.map((tag) => ({
+      label: `#${tag}`,
+      clear: () => setFilterTags((t) => t.filter((x) => x !== tag)),
+    })),
+    ...(sortBy !== 'date-desc'
+      ? [{ label: SORTS[sortBy], clear: () => setSortBy('date-desc') }]
+      : []),
+  ];
+  const filtering = chips.length > 0 || search !== '';
+  const clearAll = () => {
+    setSearch('');
+    setFilterCurrency('ALL');
+    setFilterCategory('ALL');
+    setFilterTags([]);
+    setSortBy('date-desc');
+  };
+
+  // The server already filtered and sorted; date order is shown day by day.
+  const groups: { heading: string; rows: typeof expenses }[] = [];
+  for (const expense of expenses) {
+    const heading = sortBy.startsWith('date') ? dayHeading(expense.date) : SORTS[sortBy];
+    const last = groups[groups.length - 1];
+    if (last?.heading === heading) last.rows.push(expense);
+    else groups.push({ heading, rows: [expense] });
+  }
 
   return (
     <DashboardLayout>
-      <div className="space-y-6">
-        <header className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div>
-            <h1 className="text-2xl font-bold font-display text-text-main">All Expenses</h1>
-            <p className="text-text-muted text-sm mt-1">View, filter, and sort all transactions</p>
-          </div>
+      <div className="mx-auto max-w-3xl space-y-4">
+        <header className="flex flex-wrap items-center justify-between gap-3">
+          <h1 className="font-display text-3xl font-bold text-text-main">Expenses</h1>
           <DataTransferMenu workspaceId={workspaceId} />
         </header>
 
-        <div className="glass-panel p-4 flex flex-col md:flex-row gap-4 items-center justify-between z-10 relative">
-          <div className="relative w-full md:w-1/3">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-text-muted" />
+        <div className="flex gap-2">
+          <div className="relative min-w-0 flex-1">
+            <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-text-muted" />
             <input
-              type="text"
-              placeholder="Search expenses..."
+              type="search"
+              aria-label="Search expenses"
+              placeholder="Search"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              className="field w-full pl-9 pr-4"
+              className="field w-full pl-9"
             />
           </div>
+          <button
+            type="button"
+            aria-expanded={filtersOpen}
+            onClick={() => setFiltersOpen((o) => !o)}
+            className="btn-secondary"
+          >
+            <SlidersHorizontal className="h-4 w-4" />
+            {chips.length ? `Filter (${chips.length})` : 'Filter'}
+          </button>
+        </div>
 
-          <div className="flex w-full md:w-auto gap-3 overflow-x-auto pb-1 md:pb-0">
+        {filtersOpen && (
+          <div className="anim-pop relative z-10 grid gap-3 rounded-2xl bg-surface p-4 sm:grid-cols-3">
             <CurrencySelect
               value={filterCurrency}
               onChange={setFilterCurrency}
               allLabel="All currencies"
               ariaLabel="Currency filter"
-              className="field w-auto min-w-[9rem] max-w-[12rem]"
+              className="field"
             />
-
             <CategoryPicker
               workspaceId={workspaceId}
               value={filterCategory}
@@ -136,142 +209,180 @@ export default function ExpensesPage({ workspaceId }: { workspaceId: string }) {
               onManage={() => setManagingCategories(true)}
               variant="bar"
             />
-
             <select
               value={sortBy}
               onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
               aria-label="Sort"
-              className="field w-auto"
+              className="field"
             >
-              <option value="date-desc">Newest first</option>
-              <option value="date-asc">Oldest first</option>
-              <option value="amount-desc">Highest amount</option>
-              <option value="amount-asc">Lowest amount</option>
+              {Object.entries(SORTS).map(([value, label]) => (
+                <option key={value} value={value}>
+                  {label}
+                </option>
+              ))}
             </select>
+            <div className="sm:col-span-3">
+              <TagInput
+                workspaceId={workspaceId}
+                value={filterTags}
+                onChange={setFilterTags}
+                placeholder="Filter by tag…"
+              />
+            </div>
           </div>
-        </div>
+        )}
 
-        <div className="flex items-center gap-3">
-          <div className="flex-1">
-            <TagInput
-              workspaceId={workspaceId}
-              value={filterTags}
-              onChange={setFilterTags}
-              placeholder="Filter by tag…"
-            />
+        {chips.length > 0 && (
+          <div className="flex flex-wrap gap-2">
+            {chips.map((chip) => (
+              <button
+                key={chip.label}
+                type="button"
+                onClick={chip.clear}
+                aria-label={`Remove filter ${chip.label}`}
+                className="anim-chip flex min-h-9 items-center gap-2 rounded-full bg-[var(--slice-cheese)] px-3 text-sm font-semibold text-[#2b1710]"
+              >
+                {chip.label}
+                <X className="h-3.5 w-3.5" />
+              </button>
+            ))}
           </div>
-        </div>
+        )}
 
         <RecurringList workspaceId={workspaceId} />
 
-        <div className="glass-panel rounded-xl overflow-hidden min-h-[400px]">
-          {isLoading ? (
-            <div className="divide-y divide-border" aria-busy="true" aria-label="Loading expenses">
-              {Array.from({ length: 6 }, (_, i) => (
-                <div key={i} className="flex items-center gap-4 px-6 py-4">
-                  <div className="skeleton h-12 w-12 rounded-full" />
-                  <div className="flex-1 space-y-2">
-                    <div className="skeleton h-4 w-1/3" />
-                    <div className="skeleton h-3 w-1/4" />
-                  </div>
-                  <div className="skeleton h-5 w-20" />
+        {isLoading ? (
+          <div aria-busy="true" aria-label="Loading expenses">
+            {Array.from({ length: 6 }, (_, i) => (
+              <div key={i} className="flex items-center gap-4 border-t border-border py-4">
+                <div className="skeleton h-10 w-10 rounded-full" />
+                <div className="flex-1 space-y-2">
+                  <div className="skeleton h-4 w-1/3" />
+                  <div className="skeleton h-3 w-1/4" />
                 </div>
-              ))}
-            </div>
-          ) : filtered.length === 0 ? (
-            <div className="p-16 text-center text-text-muted flex flex-col items-center">
-              <div className="w-16 h-16 rounded-full bg-surface border border-border flex items-center justify-center mb-4">
-                <Search className="w-6 h-6 text-text-muted" />
+                <div className="skeleton h-5 w-20" />
               </div>
-              <p className="font-medium text-lg text-text-main">No expenses found</p>
-              <p className="mt-1">Try adjusting your filters or search term.</p>
-            </div>
-          ) : (
-            <div className="divide-y divide-border">
-              {filtered.map((expense: any, index: number) => (
-                <div
-                  key={expense.id}
-                  style={{ animationDelay: `${Math.min(index, 12) * 25}ms` }}
-                  className="anim-fade px-6 py-4 group hover:bg-surface/50 transition-colors flex items-center gap-4"
-                >
-                  <div
-                    className="w-12 h-12 rounded-full flex items-center justify-center text-xl"
-                    style={styleOf(expense.category)}
-                  >
-                    {iconOf(expense.category)}
-                  </div>
-
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center gap-2 mb-1">
-                      <p className="text-sm font-semibold text-text-main truncate">
-                        {expense.description}
-                      </p>
-                      <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-surface text-text-muted border border-border">
-                        {pathOf(expense.category)}
-                      </span>
-                      <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-primary/10 text-primary border border-primary/20">
-                        {expense.splitType}
-                      </span>
-                    </div>
-                    <p className="text-xs text-text-muted flex items-center gap-1">
-                      <span>
-                        {new Date(expense.date).toLocaleDateString(undefined, {
-                          month: 'short',
-                          day: 'numeric',
-                          year: 'numeric',
-                        })}
-                      </span>
-                      <span>•</span>
-                      <span>Paid by {getMemberName(expense.paidBy)}</span>
-                    </p>
-                    {expense.tags?.length > 0 && (
-                      <div className="mt-1.5 flex flex-wrap gap-1.5">
-                        {expense.tags.map((tag: string) => (
-                          <button
-                            key={tag}
-                            type="button"
-                            onClick={() =>
-                              setFilterTags((t) => (t.includes(tag) ? t : [...t, tag]))
-                            }
-                            className="inline-flex items-center gap-0.5 rounded-full bg-primary/10 px-2 py-0.5 text-xs text-primary hover:bg-primary/20"
-                          >
-                            <Hash className="h-3 w-3" />
-                            {tag}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="flex items-center gap-6">
-                    <div className="text-right">
-                      <p className="text-base font-bold text-text-main">
-                        {formatCurrency(expense.amount, expense.currency || 'USD')}
-                      </p>
-                    </div>
-
-                    <div className="flex items-center gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
+            ))}
+          </div>
+        ) : expenses.length === 0 ? (
+          <div className="py-16 text-center">
+            <p className="font-semibold text-text-main">
+              {filtering ? 'No expenses match.' : 'No expenses yet.'}
+            </p>
+            <button
+              type="button"
+              onClick={filtering ? clearAll : () => setAdding(true)}
+              className="btn-secondary mt-4"
+            >
+              {filtering ? 'Clear search and filters' : 'Add the first one'}
+            </button>
+          </div>
+        ) : (
+          groups.map((group) => (
+            <section key={group.heading}>
+              <h2 className="px-2 pb-2 pt-3 text-sm font-semibold text-text-muted">
+                {group.heading}
+              </h2>
+              <ul>
+                {group.rows.map((expense) => {
+                  const open = openId === expense.id;
+                  return (
+                    <li
+                      key={expense.id}
+                      className={`border-t border-border ${open ? 'bg-surface' : ''}`}
+                    >
                       <button
-                        onClick={() => setEditingExpenseId(expense.id)}
-                        aria-label={`Edit ${expense.description}`}
-                        className="p-2 text-text-muted hover:text-primary hover:bg-primary/10 rounded-lg transition-colors"
+                        type="button"
+                        aria-expanded={open}
+                        onClick={() => setOpenId(open ? null : expense.id)}
+                        className="flex w-full items-center gap-3 px-2 py-3 text-left"
                       >
-                        <Pencil className="w-4 h-4" />
+                        <span
+                          aria-hidden
+                          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-lg"
+                          style={styleOf(expense.category)}
+                        >
+                          {iconOf(expense.category)}
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate font-semibold text-text-main">
+                            {expense.description}
+                          </span>
+                          <span className="block text-sm text-text-muted">
+                            {paidByLabel(expense, nameOf)} paid{' '}
+                            {formatCurrency(expense.amount, expense.currency)}
+                          </span>
+                        </span>
+                        <ShareAmount share={myShare(expense, me?.id)} currency={expense.currency} />
+                        <ChevronDown
+                          aria-hidden
+                          className={`h-4 w-4 shrink-0 text-text-muted transition-transform ${open ? 'rotate-180' : ''}`}
+                        />
                       </button>
-                      <button
-                        onClick={() => handleDelete(expense.id)}
-                        aria-label={`Delete ${expense.description}`}
-                        className="p-2 text-text-muted hover:text-red-500 hover:bg-red-500/10 rounded-lg transition-colors"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
+
+                      {open && (
+                        <div className="anim-fade">
+                          <div className="space-y-3 px-2 pb-4">
+                            <p className="text-sm text-text-muted">
+                              {pathOf(expense.category)}, split{' '}
+                              {SPLIT_NAMES[expense.splitType] ?? expense.splitType.toLowerCase()}
+                            </p>
+                            <ul className="flex flex-wrap gap-x-5 gap-y-1 text-sm text-text-main">
+                              {(expense.splits ?? [])
+                                .filter((s) => Number(s.amountOwed) > 0)
+                                .map((s) => (
+                                  <li key={s.id}>
+                                    {nameOf(s.userId)}{' '}
+                                    <strong className="font-semibold tabular-nums">
+                                      {formatCurrency(Number(s.amountOwed), expense.currency)}
+                                    </strong>
+                                  </li>
+                                ))}
+                            </ul>
+                            {!!expense.tags?.length && (
+                              <div className="flex flex-wrap gap-2">
+                                {expense.tags.map((tag) => (
+                                  <button
+                                    key={tag}
+                                    type="button"
+                                    onClick={() =>
+                                      setFilterTags((t) => (t.includes(tag) ? t : [...t, tag]))
+                                    }
+                                    className="pill"
+                                  >
+                                    <Hash className="h-3 w-3" />
+                                    {tag}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                            <div className="flex gap-2">
+                              <button
+                                type="button"
+                                onClick={() => setEditingExpenseId(expense.id)}
+                                className="btn-secondary"
+                              >
+                                Edit
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleDelete(expense.id)}
+                                className="btn-ghost text-red-600 dark:text-red-400"
+                              >
+                                Delete
+                              </button>
+                            </div>
+                          </div>
+                          <ExpenseComments expenseId={expense.id} />
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+          ))
+        )}
       </div>
 
       {managingCategories && (
@@ -280,7 +391,7 @@ export default function ExpensesPage({ workspaceId }: { workspaceId: string }) {
 
       {editingExpenseId && editingExpense && (
         <EditExpenseModal
-          expense={editingExpense as any}
+          expense={editingExpense}
           workspaceId={workspaceId}
           isOpen={true}
           onClose={() => setEditingExpenseId(null)}
